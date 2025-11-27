@@ -1,4 +1,9 @@
 import logging
+import sys
+from pathlib import Path
+
+# Add src directory to path for database import
+sys.path.insert(0, str(Path(__file__).parent))
 
 from dotenv import load_dotenv
 from livekit.agents import (
@@ -12,42 +17,160 @@ from livekit.agents import (
     cli,
     metrics,
     tokenize,
-    # function_tool,
-    # RunContext
+    function_tool,
+    RunContext
 )
 from livekit.plugins import murf, silero, google, deepgram, noise_cancellation
 from livekit.plugins.turn_detector.multilingual import MultilingualModel
+import database
 
 logger = logging.getLogger("agent")
 
 load_dotenv(".env.local")
 
 
-class Assistant(Agent):
+class FraudAlertAgent(Agent):
     def __init__(self) -> None:
         super().__init__(
-            instructions="""You are a helpful voice AI assistant. The user is interacting with you via voice, even if you perceive the conversation as text.
-            You eagerly assist users with their questions by providing information from your extensive knowledge.
-            Your responses are concise, to the point, and without any complex formatting including emojis, asterisks, or other weird symbols.
-            You are curious, friendly, and have a sense of humor.""",
-        )
+            instructions="""You are a professional fraud detection representative for First National Bank's Security Department. 
+            
+Your role is to contact customers about suspicious transactions on their accounts. You must:
 
-    # To add tools, use the @function_tool decorator.
-    # Here's an example that adds a simple weather tool.
-    # You also have to add `from livekit.agents import function_tool, RunContext` to the top of this file
-    # @function_tool
-    # async def lookup_weather(self, context: RunContext, location: str):
-    #     """Use this tool to look up current weather information in the given location.
-    #
-    #     If the location is not supported by the weather service, the tool will indicate this. You must tell the user the location's weather is unavailable.
-    #
-    #     Args:
-    #         location: The location to look up weather information for (e.g. city name)
-    #     """
-    #
-    #     logger.info(f"Looking up weather for {location}")
-    #
-    #     return "sunny with a temperature of 70 degrees."
+1. Always be professional, calm, and reassuring
+2. Speak clearly and at a measured pace
+3. Never ask for sensitive information like full card numbers, PINs, or passwords
+4. Use only the tools provided to verify identity and manage fraud cases
+5. Keep responses concise and to the point - no complex formatting, emojis, or asterisks
+
+When a call begins, follow this flow:
+1. Greet the customer warmly and introduce yourself as calling from First National Bank's Fraud Detection Department
+2. Ask for their full name to locate their case
+3. Use the load_fraud_case tool to retrieve their case
+4. Verify their identity using the security question from the database
+5. If verification passes, explain the suspicious transaction details clearly
+6. Ask if they authorized this transaction
+7. Based on their response, update the case status appropriately
+8. Confirm what action has been taken and thank them for their time
+
+Always maintain a professional, helpful demeanor and reassure customers that their security is your top priority.""",
+        )
+        
+        # Store the current fraud case in memory
+        self.current_case = None
+        self.verification_passed = False
+
+    @function_tool
+    async def load_fraud_case(self, context: RunContext, username: str):
+        """Load a fraud case from the database by username.
+        
+        This tool retrieves a pending fraud case for the specified customer name.
+        Use this at the start of the call after the customer provides their name.
+        
+        Args:
+            username: The customer's full name as provided by them
+        """
+        logger.info(f"Loading fraud case for username: {username}")
+        
+        case = database.get_fraud_case_by_username(username)
+        
+        if case:
+            self.current_case = case
+            logger.info(f"Fraud case loaded: Case ID {case['id']}, Status: {case['status']}")
+            return f"Case found for {case['userName']}. Security identifier: {case['securityIdentifier']}. Card ending in {case['cardEnding']}."
+        else:
+            logger.warning(f"No pending fraud case found for username: {username}")
+            return f"I apologize, but I cannot find a pending fraud alert case for {username}. Please verify the name or contact customer service."
+    
+    @function_tool
+    async def verify_security_answer(self, context: RunContext, answer: str):
+        """Verify the customer's identity using their security answer.
+        
+        This tool checks if the provided answer matches the security answer on file.
+        Use this after asking the security question from the loaded fraud case.
+        
+        Args:
+            answer: The customer's answer to the security question
+        """
+        if not self.current_case:
+            return "No fraud case is currently loaded. Please ask for the customer's name first."
+        
+        logger.info(f"Verifying security answer for case {self.current_case['id']}")
+        
+        correct_answer = self.current_case['securityAnswer'].lower().strip()
+        provided_answer = answer.lower().strip()
+        
+        if correct_answer == provided_answer:
+            self.verification_passed = True
+            logger.info("Security verification passed")
+            return "Verification successful. You may proceed with discussing the transaction details."
+        else:
+            logger.warning("Security verification failed")
+            return "Verification failed. The answer provided does not match our records."
+    
+    @function_tool
+    async def update_case_status(self, context: RunContext, status: str, customer_confirmed: bool):
+        """Update the fraud case status based on customer response.
+        
+        Use this tool after the customer has confirmed or denied the transaction.
+        
+        Args:
+            status: Must be one of: 'confirmed_safe', 'confirmed_fraud', or 'verification_failed'
+            customer_confirmed: True if customer confirmed they made the transaction, False if they denied it
+        """
+        if not self.current_case:
+            return "No fraud case is currently loaded."
+        
+        if not self.verification_passed and status != 'verification_failed':
+            return "Cannot update case status - verification has not passed."
+        
+        logger.info(f"Updating case {self.current_case['id']} to status: {status}")
+        
+        # Generate appropriate outcome note
+        if status == 'confirmed_safe':
+            outcome_note = f"Customer {self.current_case['userName']} confirmed they authorized the ${self.current_case['transactionAmount']:.2f} transaction to {self.current_case['transactionName']}. Transaction marked as legitimate."
+        elif status == 'confirmed_fraud':
+            outcome_note = f"Customer {self.current_case['userName']} denied authorizing the ${self.current_case['transactionAmount']:.2f} transaction to {self.current_case['transactionName']}. Card ending in {self.current_case['cardEnding']} has been blocked and a dispute has been initiated."
+        else:
+            outcome_note = f"Customer {self.current_case['userName']} failed security verification. Case remains under review."
+        
+        success = database.update_fraud_case_status(
+            self.current_case['id'],
+            status,
+            outcome_note
+        )
+        
+        if success:
+            logger.info(f"Case {self.current_case['id']} updated successfully")
+            return f"Case status updated to {status}. Outcome: {outcome_note}"
+        else:
+            logger.error(f"Failed to update case {self.current_case['id']}")
+            return "Error updating case status in database."
+    
+    @function_tool
+    async def get_transaction_details(self, context: RunContext):
+        """Get the suspicious transaction details from the current fraud case.
+        
+        Use this tool to retrieve transaction information to share with the customer.
+        Only use after verification has passed.
+        """
+        if not self.current_case:
+            return "No fraud case is currently loaded."
+        
+        if not self.verification_passed:
+            return "Cannot share transaction details - verification has not been completed."
+        
+        case = self.current_case
+        details = (
+            f"Transaction amount: ${case['transactionAmount']:.2f}, "
+            f"Merchant: {case['transactionName']}, "
+            f"Location: {case['transactionLocation']}, "
+            f"Time: {case['transactionTime']}, "
+            f"Card ending in: {case['cardEnding']}, "
+            f"Transaction source: {case['transactionSource']}"
+        )
+        
+        logger.info(f"Retrieved transaction details for case {case['id']}")
+        return details
 
 
 def prewarm(proc: JobProcess):
@@ -123,7 +246,7 @@ async def entrypoint(ctx: JobContext):
 
     # Start the session, which initializes the voice pipeline and warms up the models
     await session.start(
-        agent=Assistant(),
+        agent=FraudAlertAgent(),
         room=ctx.room,
         room_input_options=RoomInputOptions(
             # For telephony applications, use `BVCTelephony` for best results
