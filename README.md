@@ -1,3 +1,25 @@
+# Fraud Alert Voice Agent
+
+Simulated fraud-alert voice workflow with case lookup, verification and SQLite status updates.
+
+## Implementation
+
+agent.py loads cases, checks demo verification answers and updates case status; database.py manages SQLite case storage. See TESTING_GUIDE.md.
+
+**Stack:** Python, LiveKit Agents, Next.js frontend and voice services configured through the challenge starter. See [backend setup](backend/README.md) and [frontend setup](frontend/README.md).
+
+## Configuration
+
+Use the backend and frontend .env.example files. Backend variables: LIVEKIT_URL, LIVEKIT_API_KEY, LIVEKIT_API_SECRET, GOOGLE_API_KEY, MURF_API_KEY, DEEPGRAM_API_KEY. Keep credentials out of version control. Original instructions below detail prerequisites and startup commands.
+
+## Scope and limitations
+
+Simulation only. Do not enter real financial or customer data; not production identity verification or fraud detection.
+
+## Starter attribution and original setup
+
+Based on the [Murf AI 10 Days of Voice Agents starter](https://github.com/murf-ai/ten-days-of-voice-agents-2025). Original challenge instructions retained below.
+
 # AI Voice Agents Challenge - Starter Repository
 
 Welcome to the **AI Voice Agents Challenge** by [murf.ai](https://murf.ai)!
